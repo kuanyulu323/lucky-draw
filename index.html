@@ -2052,9 +2052,10 @@ function runQuickBatchDraw(count) {
     checkAllDone();
 
     showMultipleWinners(winners, prize);
-    setDrawingState(false);
-    // Quick batch: short auto-reset (host is moving fast through multiple draws)
-    resetStageTimer = setTimeout(resetStage, 3000);
+    // Keep the winner grid up until the host advances (Space/Enter/click) — a fixed
+    // 3s auto-reset was too short for the audience to read 10+ names. Stay in the
+    // drawing state meanwhile, same as the normal flow, so a stray draw/undo can't fire.
+    showContinueHint(() => setDrawingState(false));
 }
 
 function showMultipleWinners(winners, prize) {
