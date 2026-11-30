@@ -529,7 +529,8 @@
         .multi-winner-grid {
             display: flex;
             flex-wrap: wrap;
-            gap: 10px 18px;
+            /* --mw-size is set by fitMultiWinnerGrid(); spacing scales with it */
+            gap: calc(var(--mw-size, 26px) * .38) calc(var(--mw-size, 26px) * .7);
             justify-content: center;
             /* stay inside the viewport-scaled slot (label + hint take ~140px) */
             max-height: min(200px, calc(var(--slot-h) - 140px));
@@ -540,10 +541,10 @@
         .multi-winner-grid::-webkit-scrollbar-thumb { background: var(--border-hi); border-radius: 4px; }
         .multi-winner-item {
             font-family: 'ZCOOL XiaoWei', 'Noto Serif TC', serif;
-            font-size: 26px;
+            font-size: var(--mw-size, 26px);
             font-weight: 400;
             color: #fff;
-            letter-spacing: 3px;
+            letter-spacing: calc(var(--mw-size, 26px) * .11);
             text-shadow: 0 0 20px var(--gold-light), 0 0 50px var(--gold-glow);
             animation: winPop .5s cubic-bezier(.175,.885,.32,1.275) both;
         }
@@ -2088,9 +2089,33 @@ function showMultipleWinners(winners, prize) {
                     `<div class="multi-winner-item" style="animation-delay:${(i * 0.08).toFixed(2)}s">${esc(w)}</div>`
                 ).join('')}
             </div>`;
+        fitMultiWinnerGrid(extra.querySelector('.multi-winner-grid'));
     }
 
     spawnParticles();
+}
+
+// Show every batch winner at once on short (e.g. 720p projector) screens: give the grid
+// all the vertical space left inside the slot, then step the font down until nothing
+// needs scrolling. Below MIN the grid falls back to scrolling.
+function fitMultiWinnerGrid(grid) {
+    const MAX = 26, MIN = 14, STEP = 2, PAD = 16;
+    const wd  = document.getElementById('winnerDisplay');
+    const gap = parseFloat(getComputedStyle(wd).rowGap) || 0;
+
+    grid.style.setProperty('--mw-size', MAX + 'px');
+    grid.style.maxHeight = 'none';
+
+    // Height used by everything except the grid (in-flow children of #winnerDisplay + gaps)
+    const inFlow = [...wd.children].filter(el => getComputedStyle(el).position !== 'absolute');
+    const used   = inFlow.reduce((s, el) => s + el.offsetHeight, 0) + gap * (inFlow.length - 1);
+    const avail  = Math.max(60, wd.clientHeight - PAD * 2 - (used - grid.offsetHeight));
+    grid.style.maxHeight = avail + 'px';
+
+    for (let size = MAX; size >= MIN; size -= STEP) {
+        grid.style.setProperty('--mw-size', size + 'px');
+        if (grid.scrollHeight <= grid.clientHeight + 1) break;
+    }
 }
 
 // allowSpecial=false on re-draws triggered by fake decree to prevent infinite loop
