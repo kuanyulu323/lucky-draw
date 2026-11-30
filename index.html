@@ -2483,7 +2483,9 @@ function currentSnapshot() {
         names: document.getElementById('namesInput').value,
         prizeRows: collectPrizeRows(),
         selectedPrize,
-        historyData: JSON.parse(JSON.stringify(historyData))
+        historyData: JSON.parse(JSON.stringify(historyData)),
+        // Blind-box exclusive prizes keep their qty outside prizeRows — snapshot them too
+        bbExclusives: JSON.parse(JSON.stringify(blindBox.exclusives))
     };
 }
 
@@ -2508,6 +2510,13 @@ function restoreSnapshot(snap) {
 
     historyData = JSON.parse(JSON.stringify(snap.historyData || []));
     selectedPrize = snap.selectedPrize || '';
+
+    // Restore blind-box exclusive qty BEFORE syncPrizeTabs() — it validates the BB
+    // selection against the pool and re-renders the BB section from this state.
+    if (Array.isArray(snap.bbExclusives)) {
+        blindBox.exclusives = JSON.parse(JSON.stringify(snap.bbExclusives));
+        saveBBCache();
+    }
 
     // Restore batchInput disabled state for blind box selection
     const batchEl = document.getElementById('batchInput');
