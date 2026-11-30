@@ -37,11 +37,9 @@
 
         body {
             font-family: 'Noto Serif TC','PingFang TC','Microsoft JhengHei',sans-serif;
-            /* 戰旗背景：彼岸花軍營圖 */
+            /* 背景：血月下的彼岸花田（bg.svg，向量圖，任何解析度都清晰） */
             background:
-                radial-gradient(ellipse at 10% 100%, rgba(155,26,42,.18) 0%, transparent 50%),
-                radial-gradient(ellipse at 90%   0%, rgba(201,151,58,.10) 0%, transparent 50%),
-                url('bg.png') center / cover no-repeat fixed,
+                url('bg.svg') center / cover no-repeat fixed,
                 #07080d;
             color: var(--text);
             display: flex;
@@ -161,6 +159,54 @@
             overflow-x: hidden;
             overflow-y: auto;
         }
+        /* Width-only container so the alliance title can size itself from the free
+           space beside the slot machine (slot max-width 680px). */
+        .p-draw { position: relative; container-type: inline-size; }
+
+        /* ─── 彼岸花聯盟 直書標題（拉霸框左側空白處） ─── */
+        .alliance-mark {
+            /* free width left of the slot, measured from the padding edge (cqw = content box,
+               .p-draw has 36px side padding; slot max-width 680px) */
+            --gap: calc((100cqw + 72px - 680px) / 2);
+            position: absolute;
+            left: calc(var(--gap) / 2);
+            top: 50%;
+            transform: translate(-50%, -50%);
+            writing-mode: vertical-rl;
+            font-family: 'Noto Serif TC', serif;
+            font-weight: 900;
+            /* height cap: 5 glyphs + spacing + rules ≈ 7.5em must fit the draw column */
+            font-size: clamp(40px, calc(var(--gap) * .38), min(11vh, 120px));
+            letter-spacing: .18em;
+            line-height: 1;
+            white-space: nowrap;
+            background: linear-gradient(180deg, #fff3cf 0%, var(--gold-light) 35%, var(--gold) 70%, #8a6420 100%);
+            -webkit-background-clip: text;
+            background-clip: text;
+            color: transparent;
+            filter: drop-shadow(0 0 18px rgba(212,42,58,.55)) drop-shadow(0 2px 2px rgba(0,0,0,.8));
+            opacity: .92;
+            pointer-events: none;
+            user-select: none;
+            z-index: 0;
+        }
+        /* gold rules above / below the title */
+        .alliance-mark::before, .alliance-mark::after {
+            content: '';
+            position: absolute;
+            left: 50%;
+            width: 1px;
+            height: .6em;
+            background: linear-gradient(to bottom, transparent, var(--gold));
+            transform: translateX(-50%);
+        }
+        .alliance-mark::before { bottom: calc(100% + .2em); }
+        .alliance-mark::after  { top: calc(100% + .2em); transform: translateX(-50%) scaleY(-1); }
+        /* < 100px free beside the slot (e.g. 1366×768 and narrower) — hide instead of overlapping */
+        @container (max-width: 807px) {
+            .alliance-mark { display: none; }
+        }
+
         .p-history {
             width: 262px;
             flex-shrink: 0;
@@ -1326,6 +1372,8 @@
 
     <!-- ── Center: Draw Stage ── -->
     <main class="panel p-draw">
+
+        <div class="alliance-mark" aria-hidden="true">彼岸花聯盟</div>
 
         <div class="prize-selector" id="prizeTabs"></div>
 
