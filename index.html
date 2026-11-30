@@ -1999,6 +1999,9 @@ function startDraw() {
 
 // ─── Quick Batch Draw (shows all winners at once) ─────────────
 function runQuickBatchDraw(count) {
+    // The all-at-once grid has no stage for Ctrl+K tricks — drop any queued one so it
+    // doesn't leak into some later normal draw (same policy as startBBDraw).
+    pendingSpecialEvent = null;
     saveSnapshot();
 
     let pool = [...new Set(getNames())];
