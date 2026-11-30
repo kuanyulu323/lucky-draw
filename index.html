@@ -1415,6 +1415,7 @@ let redoStack      = [];
 let quickMode      = false;
 let pendingSpecialEvent = null;
 let awaitingContinue    = false;   // true while winner is displayed, waiting for host to advance
+let suppressSave        = false;   // true during a fake decree: on-screen state is fake and must not reach localStorage
 
 // ─── Blind Box State ─────────────────────────────────────────
 const BLIND_BOX_PRIZE_ID = '__blindbox__';
@@ -1611,6 +1612,7 @@ function loadCache() {
 }
 
 function saveCache() {
+    if (suppressSave) return;
     localStorage.setItem(KEYS.names, document.getElementById('namesInput').value);
     localStorage.setItem(KEYS.selected, selectedPrize);
     localStorage.setItem(KEYS.prizes, JSON.stringify(collectPrizeRows()));
@@ -2265,6 +2267,13 @@ function showDecreeThenRedraw(winner, onRedraw) {
     const txt = document.getElementById('winnerNameText');
     const ta  = document.getElementById('namesInput');
 
+    // Flush any pending real state, then freeze persistence until the fake is undone.
+    // Otherwise the debounced save from syncPrizeTabs() below would persist the removed
+    // name / decremented qty, and a reload during the pause would lose them for good.
+    clearTimeout(saveCacheTimer);
+    saveCache();
+    suppressSave = true;
+
     document.getElementById('slotReady').style.display = 'none';
     document.getElementById('slotStrip').style.display = 'none';
     wd.querySelectorAll('.sword-slash').forEach(el => el.remove());
@@ -2358,6 +2367,12 @@ function showDecreeThenRedraw(winner, onRedraw) {
                     selectedPrize = savedSelectedPrize;
                     syncPrizeTabs();
                 }
+
+                // Real state is back — resume persistence (also keeps any settings
+                // the host changed during the pause)
+                suppressSave = false;
+                clearTimeout(saveCacheTimer);
+                saveCache();
 
                 // 清理殘留 DOM，但不顯示「靜候抽獎」
                 // (runSlotMachine / revealWinner 自行處理畫面轉換)
