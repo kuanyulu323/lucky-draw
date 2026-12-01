@@ -790,6 +790,33 @@
         .draw-seq { font-size:10px; color:var(--text-sub); min-width:18px; }
         .hi-winner { font-size:14px; font-weight:700; color:var(--text); flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
+        /* ─── 未到場 ─── */
+        .history-item.absent .hi-winner { text-decoration: line-through; color: var(--text-sub); font-weight: 400; }
+        .hi-absent-tag {
+            flex-shrink: 0; font-size: 10px; letter-spacing: 1px;
+            color: var(--crimson-lit); border: 1px solid rgba(212,42,58,.4); border-radius: 3px; padding: 0 4px;
+        }
+        .hi-absent-btn {
+            flex-shrink: 0; font-size: 10px; font-family: inherit; letter-spacing: 1px;
+            padding: 1px 6px; border-radius: 3px; cursor: pointer;
+            background: transparent; color: var(--text-sub); border: 1px solid var(--border-hi);
+            opacity: 0; transition: opacity .15s, color .15s, border-color .15s;
+        }
+        .history-item:hover .hi-absent-btn, .hi-absent-btn:focus-visible { opacity: 1; }
+        .hi-absent-btn:hover { color: var(--crimson-lit); border-color: rgba(212,42,58,.5); }
+
+        .absent-box { margin-top: 10px; font-size: 12px; }
+        .absent-title { color: var(--crimson-lit); font-size: 11px; letter-spacing: 1px; margin-bottom: 4px; }
+        .absent-list { list-style: none; max-height: 120px; overflow-y: auto; }
+        .absent-list li { display: flex; align-items: center; gap: 6px; padding: 3px 0; border-bottom: 1px solid var(--border); }
+        .absent-list .an { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+                           color: var(--text-sub); text-decoration: line-through; }
+        .absent-restore {
+            flex-shrink: 0; font-size: 10px; font-family: inherit; padding: 1px 6px; border-radius: 3px; cursor: pointer;
+            background: transparent; color: var(--gold); border: 1px solid rgba(201,151,58,.35);
+        }
+        .absent-restore:hover { background: rgba(201,151,58,.12); }
+
         /* ─── Global scrollbar ─── */
         ::-webkit-scrollbar { width: 5px; height: 5px; }
         ::-webkit-scrollbar-track { background: transparent; }
@@ -881,15 +908,16 @@
             letter-spacing: 3px;
             opacity: 0;
             pointer-events: none;
-            animation: continueHintPulse 1.8s ease-in-out .8s infinite;
         }
         @keyframes continueHintPulse {
             0%,100% { opacity: .35; }
             50%      { opacity: .85; }
         }
+        /* Only pulse while actually waiting for the host (was always visible on the winner screen) */
         .continue-hint.visible {
             pointer-events: auto;
             cursor: pointer;
+            animation: continueHintPulse 1.8s ease-in-out .8s infinite;
         }
 
         /* ─── Export Button ─── */
@@ -1341,6 +1369,7 @@
             <label class="sec-lbl" for="namesInput">👥 抽獎名單</label>
             <textarea id="namesInput" placeholder="一人一行輸入名單..."></textarea>
             <div class="name-count">名單人數：<b id="nameCount">0</b></div>
+            <div class="absent-box" id="absentBox" hidden></div>
         </div>
 
         <div>
@@ -1396,7 +1425,7 @@
                     <div class="winner-label">🎉 恭喜中獎</div>
                     <div class="winner-name-text" id="winnerNameText"></div>
                     <div id="winnerPrizeReveal"></div>
-                    <div class="continue-hint" id="continueHint">▶ 點擊繼續 / Space</div>
+                    <div class="continue-hint" id="continueHint">▶ 點擊繼續 / Space<span id="absentHint" style="display:none">　·　N 未到場重抽</span></div>
                 </div>
             </div>
             </div>
@@ -1445,6 +1474,8 @@
     <span><kbd>Ctrl+Z</kbd> 復原</span>
     <span class="key-footer-sep">·</span>
     <span><kbd>Ctrl+Y</kbd> 重做</span>
+    <span class="key-footer-sep">·</span>
+    <span><kbd>N</kbd> 未到場重抽</span>
 </footer>
 
 <script>
@@ -1459,7 +1490,8 @@ const KEYS = {
     selected: 'bh_selected',
     autoRemove: 'bh_autoremove',
     batch: 'bh_batch',
-    quickMode: 'bh_quickmode'
+    quickMode: 'bh_quickmode',
+    absent: 'bh_absent'
 };
 
 // ─── State ───────────────────────────────────────────────────
@@ -1480,6 +1512,9 @@ let quickMode      = false;
 let pendingSpecialEvent = null;
 let awaitingContinue    = false;   // true while winner is displayed, waiting for host to advance
 let suppressSave        = false;   // true during a fake decree: on-screen state is fake and must not reach localStorage
+// 未到場 — excluded from every draw for the rest of the event. Kept apart from the textarea
+// so re-pasting the full name list can't bring them back into the pool.
+let absentees           = [];
 
 // ─── Blind Box State ─────────────────────────────────────────
 const BLIND_BOX_PRIZE_ID = '__blindbox__';
@@ -1514,6 +1549,10 @@ function init() {
     document.getElementById('undoBtn').addEventListener('click', undoLastDraw);
     document.getElementById('redoBtn').addEventListener('click', redoLastDraw);
     document.getElementById('exportBtn').addEventListener('click', exportHistory);
+    document.getElementById('absentBox').addEventListener('click', e => {
+        const btn = e.target.closest('.absent-restore');
+        if (btn) restoreAbsentee(btn.dataset.name);
+    });
     document.getElementById('bbConfirmDrawBtn').addEventListener('click', finalizeBBDraw);
     document.getElementById('autoRemoveToggle').addEventListener('change', e => {
         autoRemove = e.target.checked;
@@ -1598,6 +1637,13 @@ document.addEventListener('keydown', e => {
         return;
     }
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+    if ((e.key === 'n' || e.key === 'N') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (!awaitingContinue) return;
+        e.preventDefault();
+        if (_absentRedraw) absentAndRedraw();
+        else showToast('批量結果請先按 Space 繼續，再到右側中獎名單標記未到場');
+        return;
+    }
     if (e.key === ' ' || e.key === 'Enter') {
         e.preventDefault();
         // awaitingContinue check MUST come before !isDrawing — page may still be
@@ -1634,6 +1680,7 @@ function normalizeHistory(list) {
             realPrize: item.realPrize || '',
             winner:    item.winner    || '',
             blindBox:  !!item.blindBox,
+            absent:    !!item.absent,
             ts:        typeof item.ts === 'number' ? item.ts : null
         }));
 }
@@ -1648,6 +1695,8 @@ function loadCache() {
     autoRemove = localStorage.getItem(KEYS.autoRemove) !== 'false';
     quickMode  = localStorage.getItem(KEYS.quickMode)  === 'true';
     batchCount = clamp(Number.isFinite(savedBatch) ? savedBatch : 1, 1, 50);
+    const savedAbsent = parseCacheJSON(KEYS.absent, []);
+    absentees  = Array.isArray(savedAbsent) ? savedAbsent.filter(n => typeof n === 'string' && n) : [];
 
     // If the saved selected prize was the BB id but BB is no longer locked, clear it
     if (selectedPrize === BLIND_BOX_PRIZE_ID && !blindBox.locked) selectedPrize = '';
@@ -1664,6 +1713,7 @@ function loadCache() {
 
     historyData = history;
     renderHistory();
+    renderAbsentBox();
     syncPrizeTabs();     // syncPrizeTabs also calls renderBBSection() & updateBBCheckedList()
     resetStage();
 
@@ -1684,6 +1734,7 @@ function saveCache() {
     localStorage.setItem(KEYS.autoRemove, autoRemove ? 'true' : 'false');
     localStorage.setItem(KEYS.quickMode,  quickMode  ? 'true' : 'false');
     localStorage.setItem(KEYS.batch, String(batchCount));
+    localStorage.setItem(KEYS.absent, JSON.stringify(absentees));
 }
 
 function saveCacheDebounced() {
@@ -1719,9 +1770,18 @@ function updateNameCount(raw) {
     const lines  = raw.split('\n').map(s => s.trim()).filter(Boolean);
     const unique = new Set(lines).size;
     const dupeCount = lines.length - unique;
-    document.getElementById('nameCount').textContent =
-        dupeCount > 0 ? `${unique} 人（含 ${dupeCount} 筆重複）` : `${unique} 人`;
-    document.getElementById('poolCount').textContent = unique;
+    const absent = new Set(absentees);
+    const eligible = [...new Set(lines)].filter(n => !absent.has(n)).length;
+    let label = dupeCount > 0 ? `${unique} 人（含 ${dupeCount} 筆重複）` : `${unique} 人`;
+    if (absentees.length) label += `（另排除 ${absentees.length} 人未到場）`;
+    document.getElementById('nameCount').textContent = label;
+    document.getElementById('poolCount').textContent = eligible;
+}
+
+// Draw pool: unique names in the textarea minus anyone marked 未到場.
+function getEligibleNames() {
+    const absent = new Set(absentees);
+    return [...new Set(getNames())].filter(n => !absent.has(n));
 }
 
 function deduplicateNames() {
@@ -1937,30 +1997,38 @@ function renderHistory() {
     }
 
     grouped.forEach((items, prizeName) => {
+        const validCount = items.filter(it => !it.absent).length;
         const group = document.createElement('div');
         group.className = 'history-group';
         group.innerHTML = `
             <div class="history-group-hdr">
                 <span class="hi-prize">${esc(prizeName)}</span>
-                <span class="history-count">${items.length} 人</span>
+                <span class="history-count">${validCount} 人</span>
             </div>
             <ul class="history-group-list"></ul>
         `;
         const list = group.querySelector('.history-group-list');
-        items.forEach((item, idx) => {
+        let seq = 0;
+        items.forEach(item => {
             const li = document.createElement('li');
-            li.className = 'history-item';
+            li.className = 'history-item' + (item.absent ? ' absent' : '');
             // 📦 badge for blind box winners (shown after reveal — no spoiler risk)
             li.innerHTML = `
-                <span class="draw-seq">${idx + 1}.</span>
+                <span class="draw-seq">${item.absent ? '–' : (++seq) + '.'}</span>
                 <span class="hi-winner">${esc(item.winner || '')}</span>
-                ${item.blindBox ? '<span style="font-size:10px;opacity:.6;flex-shrink:0" title="神秘盲盒開獎">📦</span>' : ''}`;
+                ${item.blindBox ? '<span style="font-size:10px;opacity:.6;flex-shrink:0" title="神秘盲盒開獎">📦</span>' : ''}
+                ${item.absent
+                    ? '<span class="hi-absent-tag">未到場</span>'
+                    : '<button type="button" class="hi-absent-btn" title="標記未到場並重抽">未到場</button>'}`;
+            if (!item.absent) {
+                li.querySelector('.hi-absent-btn').addEventListener('click', () => markAbsentFromHistory(item));
+            }
             list.appendChild(li);
         });
         groupsEl.appendChild(group);
     });
 
-    document.getElementById('historyCount').textContent = historyData.length;
+    document.getElementById('historyCount').textContent = historyData.filter(it => !it.absent).length;
 }
 
 function pushHistory(prize, winner) {
@@ -1990,12 +2058,15 @@ function exportHistory() {
     grouped.forEach((items, prizeName) => {
         // Blank separator row before each group (except the first)
         if (rows.length > 1) rows.push(',,,"───────────────"');
-        // Group header row
-        rows.push(`${csvCell('【' + prizeName + '】共 ' + items.length + ' 人')},,,""`);
-        // Individual winners
-        items.forEach((item, idx) => {
-            const note = item.blindBox ? '神秘盲盒開獎' : '';
-            rows.push(`${csvCell(prizeName)},${idx + 1},${csvCell(item.winner || '')},${csvCell(note)}`);
+        // Group header row (absent winners don't count)
+        const validCount = items.filter(it => !it.absent).length;
+        rows.push(`${csvCell('【' + prizeName + '】共 ' + validCount + ' 人')},,,""`);
+        // Individual winners — 未到場 rows kept for the record, without a sequence number
+        let seq = 0;
+        items.forEach(item => {
+            const note = [item.blindBox && '神秘盲盒開獎', item.absent && '未到場（已排除）']
+                .filter(Boolean).join('、');
+            rows.push(`${csvCell(prizeName)},${item.absent ? '' : ++seq},${csvCell(item.winner || '')},${csvCell(note)}`);
         });
     });
 
@@ -2020,14 +2091,14 @@ function startDraw() {
         const pool = buildBBWeightedPool();
         if (!pool.length || getBBRemainingDraws() === 0) { showToast('盲盒獎池已全數抽完！'); return; }
         if (getBBPrizeTypes().length <= 1) { showToast('盲盒僅剩一種獎項，無需盲盒抽獎！'); return; }
-        const names = [...new Set(getNames())];
+        const names = getEligibleNames();
         if (!names.length) { showToast('名單是空的！'); return; }
         startBBDraw();
         return;
     }
 
     // ── Normal draw path ──
-    const names = [...new Set(getNames())];
+    const names = getEligibleNames();
     if (!names.length) {
         showToast('名單是空的！');
         return;
@@ -2068,7 +2139,7 @@ function runQuickBatchDraw(count) {
     pendingSpecialEvent = null;
     saveSnapshot();
 
-    let pool = [...new Set(getNames())];
+    let pool = getEligibleNames();
     const prize = selectedPrize;
     const winners = [];
 
@@ -2176,7 +2247,7 @@ function runBatchDraw(remaining, allowSpecial = true) {
         return;
     }
 
-    const names = [...new Set(getNames())];
+    const names = getEligibleNames();
     if (!names.length) {
         setDrawingState(false);
         showToast('名單是空的！');
@@ -2211,13 +2282,15 @@ function runBatchDraw(remaining, allowSpecial = true) {
                 runBatchDraw(remaining, false); // disable special effects for this re-draw
             });
         } else {
-            finalizeWinner(names, winnerIdx, winner, decoy, () => {
+            finalizeWinner(names, winnerIdx, winner, decoy, (entry) => {
                 if (quickMode) {
                     // Quick mode: auto-advance after short pause
                     setTimeout(() => runBatchDraw(remaining - 1), 500);
                 } else {
-                    // Normal mode: host manually presses Space/Enter or clicks to advance
-                    showContinueHint(() => runBatchDraw(remaining - 1));
+                    // Normal mode: host manually presses Space/Enter or clicks to advance,
+                    // or N to mark this winner 未到場 and redraw the same slot
+                    showContinueHint(() => runBatchDraw(remaining - 1),
+                                     entry, () => runBatchDraw(remaining));
                 }
             });
         }
@@ -2549,11 +2622,11 @@ function finalizeWinner(names, winnerIdx, winner, decoy, onFinished) {
     syncPrizeTabs();
 
     revealWinner(winner, decoy, prize, () => {
-        pushHistory(prize, winner);
+        const entry = pushHistory(prize, winner);
         clearTimeout(saveCacheTimer);
         saveCache();
         checkAllDone();
-        if (typeof onFinished === 'function') onFinished();
+        if (typeof onFinished === 'function') onFinished(entry);
     });
 }
 
@@ -2594,7 +2667,8 @@ function currentSnapshot() {
         selectedPrize,
         historyData: JSON.parse(JSON.stringify(historyData)),
         // Blind-box exclusive prizes keep their qty outside prizeRows — snapshot them too
-        bbExclusives: JSON.parse(JSON.stringify(blindBox.exclusives))
+        bbExclusives: JSON.parse(JSON.stringify(blindBox.exclusives)),
+        absentees: [...absentees]
     };
 }
 
@@ -2609,7 +2683,9 @@ function restoreSnapshot(snap) {
     clearTimeout(syncTabsTimer);
     const ta = document.getElementById('namesInput');
     ta.value = snap.names;
+    if (Array.isArray(snap.absentees)) absentees = [...snap.absentees];  // before name count
     updateNameCount(ta.value);
+    renderAbsentBox();
 
     const rows = document.getElementById('prizeRows');
     rows.innerHTML = '';
@@ -2698,24 +2774,176 @@ function resetStage() {
 
 // Called by Space/Enter or clicking anywhere (winner display or pageLock) — advances past winner screen.
 let _continueCallback = null;
-function showContinueHint(callback) {
+// Set when the winner on screen can be marked 未到場 with N: the history entry to mark and
+// how to redraw the same slot (single-winner flow only; batch grids use the history panel).
+let _absentEntry  = null;
+let _absentRedraw = null;
+function showContinueHint(callback, absentEntry = null, absentRedraw = null) {
     awaitingContinue  = true;
     _continueCallback = callback || null;
+    _absentEntry      = absentEntry;
+    _absentRedraw     = absentRedraw;
     const hint = document.getElementById('continueHint');
     if (hint) hint.classList.add('visible');
+    document.getElementById('absentHint').style.display = absentRedraw ? '' : 'none';
     // Change pageLock cursor to pointer so host knows it's clickable
     document.getElementById('pageLock').classList.add('awaiting-continue');
 }
-function manualContinue() {
-    if (!awaitingContinue) return;
+function clearContinueState() {
     awaitingContinue  = false;
-    const cb = _continueCallback;
     _continueCallback = null;
+    _absentEntry      = null;
+    _absentRedraw     = null;
     const hint = document.getElementById('continueHint');
     if (hint) hint.classList.remove('visible');
     document.getElementById('pageLock').classList.remove('awaiting-continue');
+}
+function manualContinue() {
+    if (!awaitingContinue) return;
+    const cb = _continueCallback;
+    clearContinueState();
     resetStage();
     if (typeof cb === 'function') cb();
+}
+
+// ─── 未到場 (absent winner) ───────────────────────────────────
+// Mark a recorded winner as absent: keep the history line (struck through), exclude the
+// person for the rest of the event, and give the prize slot back.
+// Returns true if the prize could be returned to a pool.
+function markAbsent(entry) {
+    entry.absent = true;
+    if (!absentees.includes(entry.winner)) absentees.push(entry.winner);
+
+    // Drop from the textarea too (matters when 自動剔除 is off)
+    const ta    = document.getElementById('namesInput');
+    const names = getNames();
+    const kept  = names.filter(n => n !== entry.winner);
+    if (kept.length !== names.length) ta.value = kept.join('\n');
+    updateNameCount(ta.value);
+
+    // Return the prize — same precedence as finalizeBBDraw (normal pool before exclusives)
+    let returned = false;
+    const inNormalPool = Object.hasOwn(prizeInventory, entry.prize);
+    const exEntry      = entry.blindBox ? blindBox.exclusives.find(e => e.name === entry.prize) : null;
+    if (entry.blindBox && exEntry && !blindBox.checkedPrizes.includes(entry.prize)) {
+        exEntry.qty = (Number(exEntry.qty) || 0) + 1;
+        saveBBCache();
+        returned = true;
+    } else if (inNormalPool) {
+        prizeInventory[entry.prize]++;
+        syncPrizeRowQty(entry.prize);
+        returned = true;
+    }
+
+    syncPrizeTabs();
+    renderHistory();
+    renderAbsentBox();
+    clearTimeout(saveCacheTimer);
+    saveCache();
+    return returned;
+}
+
+function showAbsentStamp(onDone) {
+    const wd = document.getElementById('winnerDisplay');
+    document.getElementById('particles').innerHTML = '';
+    const stamp = document.createElement('div');
+    stamp.className = 'fake-stamp';
+    stamp.innerHTML = `<div class="fake-stamp-kanji" style="font-size:40px">未到場</div>
+                       <div class="fake-stamp-sub">重新抽選</div>`;
+    wd.appendChild(stamp);
+    setTimeout(() => {
+        stamp.classList.add('fading');
+        setTimeout(() => { stamp.remove(); onDone(); }, 500);
+    }, 1300);
+}
+
+// N key while a single winner is on screen (normal flow, still in the drawing state)
+function absentAndRedraw() {
+    const entry  = _absentEntry;
+    const redraw = _absentRedraw;
+    if (!awaitingContinue || !entry || typeof redraw !== 'function') return;
+    clearContinueState();
+
+    saveSnapshot();
+    const returned = markAbsent(entry);
+    if (!returned) {
+        showToast(`已標記未到場，但找不到獎項「${entry.prize}」，名額未退回`);
+        resetStage();
+        setDrawingState(false);
+        return;
+    }
+    // finalizeWinner clears selectedPrize when the last slot was taken — point it back
+    selectedPrize = entry.prize;
+    renderTabs();
+    updateInfoBar();
+
+    showAbsentStamp(() => {
+        resetStage();
+        if (!getEligibleNames().length) {
+            showToast('已標記未到場，但名單已無人可重抽');
+            setDrawingState(false);
+            return;
+        }
+        redraw();
+    });
+}
+
+// "未到場" button in the history panel — works for any past winner (incl. batch / blind box)
+function markAbsentFromHistory(entry) {
+    if (isDrawing || bbPhase !== 'idle') {
+        showToast('抽獎進行中，請先按 Space 繼續，再標記未到場');
+        return;
+    }
+    const redrawNow = !entry.blindBox;
+    const msg = `將「${entry.winner}」標記為未到場？\n\n`
+              + `・本場剩下的抽獎都不會再抽到此人（可在左側「未到場」恢復）\n`
+              + (redrawNow ? `・「${entry.prize}」名額退回，並立即重抽一位`
+                           : `・「${entry.prize}」退回盲盒獎池（不自動重抽）`);
+    if (!confirm(msg)) return;
+
+    saveSnapshot();
+    // The stage may still show this (now absent) winner — clear it on every path
+    clearTimeout(resetStageTimer);
+    resetStage();
+    const returned = markAbsent(entry);
+    if (!returned) { showToast(`已標記未到場，但找不到獎項「${entry.prize}」，名額未退回`); return; }
+    if (!redrawNow) { showToast(`已標記未到場，「${entry.prize}」已退回盲盒獎池`); return; }
+    if (!getEligibleNames().length) { showToast('已標記未到場，但名單已無人可重抽'); return; }
+
+    // Single redraw for that prize, regardless of the 批量 setting
+    selectPrize(entry.prize);
+    setDrawingState(true);
+    runBatchDraw(1);
+}
+
+function renderAbsentBox() {
+    const box = document.getElementById('absentBox');
+    if (!absentees.length) { box.hidden = true; box.innerHTML = ''; return; }
+    box.hidden = false;
+    box.innerHTML = `
+        <div class="absent-title">🚫 未到場・已排除 ${absentees.length} 人</div>
+        <ul class="absent-list">
+            ${absentees.map(n => `
+                <li>
+                    <span class="an" title="${esc(n)}">${esc(n)}</span>
+                    <button type="button" class="absent-restore" data-name="${esc(n)}" title="讓此人回到抽獎名單">恢復</button>
+                </li>`).join('')}
+        </ul>`;
+}
+
+function restoreAbsentee(name) {
+    if (isDrawing || bbPhase !== 'idle') { showToast('抽獎進行中，請稍後再操作'); return; }
+    if (!absentees.includes(name)) return;
+    saveSnapshot();
+    absentees = absentees.filter(n => n !== name);
+    const ta    = document.getElementById('namesInput');
+    const names = getNames();
+    if (!names.includes(name)) { names.push(name); ta.value = names.join('\n'); }
+    updateNameCount(ta.value);
+    renderAbsentBox();
+    clearTimeout(saveCacheTimer);
+    saveCache();
+    showToast(`已將「${name}」恢復到抽獎名單`);
 }
 
 // ─── Util ────────────────────────────────────────────────────
@@ -3166,7 +3394,7 @@ function confirmBBConfig() {
 function startBBDraw() {
     // Clear any queued special event so it doesn't leak into the next normal draw
     pendingSpecialEvent = null;
-    const names = [...new Set(getNames())];
+    const names = getEligibleNames();
     const pool  = buildBBWeightedPool();
     const types = getBBPrizeTypes();
     if (!names.length)  { showToast('名單是空的！');       return; }
