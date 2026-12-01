@@ -743,9 +743,20 @@
             margin-bottom: 4px;
             flex-shrink: 0;
             display: flex;
+            flex-wrap: wrap;          /* row 1: title + count, row 2: action buttons */
             justify-content: space-between;
             align-items: center;
+            row-gap: 10px;
         }
+        .history-title { white-space: nowrap; }
+        .history-actions {
+            width: 100%;
+            display: flex;
+            justify-content: flex-end;
+            gap: 6px;
+            letter-spacing: 0;
+        }
+        .history-actions .btn-export { white-space: nowrap; }
         .history-count {
             background: rgba(201,151,58,.12);
             border: 1px solid rgba(201,151,58,.25);
@@ -1495,11 +1506,11 @@
     <!-- ── Right: History ── -->
     <aside class="panel p-history">
         <div class="history-header">
-            <span>🏆 中獎名單</span>
-            <div style="display:flex;align-items:center;gap:8px;">
+            <span class="history-title">🏆 中獎名單</span>
+            <span class="history-count" id="historyCount">0</span>
+            <div class="history-actions">
                 <button class="btn-export danger" id="clearHistoryBtn" title="只清空中獎名單（名單與獎項數量不變，可 Ctrl+Z 復原）">🗑 清空</button>
                 <button class="btn-export" id="exportBtn" title="匯出 CSV">⬇ 匯出</button>
-                <span class="history-count" id="historyCount">0</span>
             </div>
         </div>
         <div class="history-groups" id="historyGroups"></div>
