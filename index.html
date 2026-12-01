@@ -1686,15 +1686,29 @@ document.addEventListener('keydown', e => {
         }
         return;
     }
-    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-    if ((e.key === 't' || e.key === 'T') && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        if (!awaitingContinue) return;
+    // Skip shortcuts only while actually typing. A focused checkbox (e.g. just clicked
+    // 快速模式) no longer swallows them, and number inputs can't take letters, so T / N
+    // still work right after editing 批量 or 倒數秒數.
+    const tg = e.target;
+    const isTextEntry = tg.tagName === 'TEXTAREA' || tg.isContentEditable ||
+        (tg.tagName === 'INPUT' && !['number', 'checkbox', 'radio', 'button', 'range'].includes(tg.type));
+    const isNumberInput = tg.tagName === 'INPUT' && tg.type === 'number';
+    if (isTextEntry) return;
+    if (isNumberInput && e.code !== 'KeyT' && e.code !== 'KeyN') return;
+    // Letter shortcuts match the physical key (e.code) so they still work with a Chinese
+    // IME (注音) active, where e.key reports 'Process' instead of the letter.
+    const noMod = !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (noMod && (e.code === 'KeyT' || e.key === 't' || e.key === 'T')) {
         e.preventDefault();
+        if (!canRunCountdown()) {
+            showToast('回覆倒數要在畫面顯示得獎者時按 T');
+            return;
+        }
         if (countdownTimer || !document.getElementById('replyCountdown').hidden) stopCountdown();
         else startCountdown();
         return;
     }
-    if ((e.key === 'n' || e.key === 'N') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (noMod && (e.code === 'KeyN' || e.key === 'n' || e.key === 'N')) {
         if (!awaitingContinue) return;
         e.preventDefault();
         if (_absentRedraw) absentAndRedraw();
@@ -2813,6 +2827,7 @@ function setDrawingState(active) {
     document.getElementById('batchInput').disabled = active;
     if (active) {
         clearTimeout(resetStageTimer);
+        stopCountdown();   // a new draw starts — drop any countdown left on the previous winner
         lockPage();
     } else {
         unlockPage();
@@ -2854,6 +2869,13 @@ function showContinueHint(callback, absentEntry = null, absentRedraw = null) {
 // ─── 回覆倒數 ─────────────────────────────────────────────────
 // Visible countdown for the winner to answer in the Discord chat. It never acts on its
 // own: at 0 it just shows 時間到 and the host decides (Space = keep, N = 未到場重抽).
+// A winner is on screen and nothing is animating: waiting for the host to continue, or a
+// finished draw that stays displayed (quick mode single draws never wait for Space).
+function canRunCountdown() {
+    if (bbPhase !== 'idle') return false;
+    if (document.getElementById('winnerDisplay').style.display !== 'flex') return false;
+    return awaitingContinue || !isDrawing;
+}
 function startCountdown() {
     stopCountdown();
     countdownEnd = Date.now() + countdownSecs * 1000;
@@ -2867,7 +2889,7 @@ function tickCountdown() {
     document.getElementById('replyCountdownTime').textContent =
         left > 0 ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : '時間到';
     document.getElementById('replyCountdownLabel').textContent =
-        left > 0 ? '請於聊天室回覆' : (_absentRedraw ? '未回覆可按 N 重抽' : '未回覆');
+        left > 0 ? '請於聊天室回覆' : (_absentRedraw ? '未回覆可按 N 重抽' : '未回覆可在中獎名單標記未到場');
     el.classList.toggle('urgent', left > 0 && left <= 10);
     el.classList.toggle('done', left === 0);
     if (left === 0) { clearInterval(countdownTimer); countdownTimer = null; }
