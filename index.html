@@ -1559,6 +1559,7 @@ let suppressSave        = false;   // true during a fake decree: on-screen state
 // 未到場 — excluded from every draw for the rest of the event. Kept apart from the textarea
 // so re-pasting the full name list can't bring them back into the pool.
 let absentees           = [];
+let manualEditSinceSnapshot = false; // host typed into names / prizes / BB config after the last undo point
 let countdownSecs       = 60;      // 回覆倒數 length (T key on the winner screen)
 let countdownTimer      = null;
 let countdownEnd        = 0;
@@ -1629,11 +1630,23 @@ function init() {
         saveCacheDebounced();
     });
 
+    // Track hand edits to state that undo/redo snapshots (see confirmDiscardManualEdits)
+    const markManualEdit = () => { manualEditSinceSnapshot = true; };
+    ['namesInput', 'prizeRows', 'bbSection'].forEach(id => {
+        const el = document.getElementById(id);
+        el.addEventListener('input',  markManualEdit);
+        el.addEventListener('change', markManualEdit);
+    });
+    document.querySelector('.btn-ghost').addEventListener('click', markManualEdit);
+    document.getElementById('prizeRows').addEventListener('click', e => {
+        if (e.target.closest('.btn-del')) markManualEdit();
+    });
+
     const prizeRowsEl = document.getElementById('prizeRows');
     prizeRowsEl.addEventListener('input', e => {
         if (e.target.matches('.pr-name, .pr-qty')) {
             clearTimeout(syncTabsTimer);
-            syncTabsTimer = setTimeout(syncPrizeTabs, 300);
+            syncTabsTimer = setTimeout(() => syncPrizeTabs(false), 300);
         }
     });
     prizeRowsEl.addEventListener('change', e => {
@@ -1698,6 +1711,12 @@ document.addEventListener('keydown', e => {
     const isNumberInput = tg.tagName === 'INPUT' && tg.type === 'number';
     if (isTextEntry) return;
     if (isNumberInput && e.code !== 'KeyT' && e.code !== 'KeyN') return;
+    // Ignore auto-repeat from a held key: holding Space on the last winner used to continue
+    // and then immediately start an unrequested new draw (or skip the next winner mid-batch).
+    if (e.repeat && (e.key === ' ' || e.key === 'Enter' || e.code === 'KeyT' || e.code === 'KeyN')) {
+        e.preventDefault();
+        return;
+    }
     // Letter shortcuts match the physical key (e.code) so they still work with a Chinese
     // IME (注音) active, where e.key reports 'Process' instead of the letter.
     const noMod = !e.ctrlKey && !e.metaKey && !e.altKey;
@@ -1876,12 +1895,19 @@ function deduplicateNames() {
         seen.add(n);
         return true;
     });
-    if (dupes.length) {
-        const shown = dupes.slice(0, 3).join('、');
-        const extra = dupes.length > 3 ? `…等 ${dupes.length} 項` : '';
-        showToast(`已自動過濾重複名稱：${shown}${extra}`);
+    if (!dupes.length) {
+        // Nothing to remove — never rewrite the textarea while the host is typing:
+        // rewriting dropped the trailing newline ("丙⏎" + pause + "丁" became "丙丁")
+        // and jumped the caret to the end.
+        updateNameCount(ta.value);
+        saveCacheDebounced();
+        return unique;
     }
-    ta.value = unique.join('\n');
+    const shown = dupes.slice(0, 3).join('、');
+    const extra = dupes.length > 3 ? `…等 ${dupes.length} 項` : '';
+    showToast(`已自動過濾重複名稱：${shown}${extra}`);
+    const trailingNewline = /\n\s*$/.test(ta.value) ? '\n' : '';
+    ta.value = unique.join('\n') + trailingNewline;
     updateNameCount(ta.value);
     saveCacheDebounced();
     return unique;
@@ -1922,7 +1948,7 @@ function collectPrizeRows() {
     const arr = [];
     document.querySelectorAll('.prize-row').forEach(row => {
         const name = row.querySelector('.pr-name').value.trim();
-        const qty  = parseInt(row.querySelector('.pr-qty').value, 10) || 0;
+        const qty  = Math.max(0, parseInt(row.querySelector('.pr-qty').value, 10) || 0);
         if (name) arr.push({ name, qty });
     });
     return arr;
@@ -1936,22 +1962,25 @@ function syncPrizeRowQty(prize) {
     });
 }
 
-function syncPrizeTabs() {
+// mergeRows=false is used while the host is still typing (input debounce): same-name rows
+// are summed for the tabs but left in place, so a row being typed ("Switch" → "Switch Lite")
+// isn't swallowed mid-word. Rows are merged (and negative qty clamped) on commit/change.
+function syncPrizeTabs(mergeRows = true) {
     const seen = Object.create(null);
     document.querySelectorAll('.prize-row').forEach(row => {
         const nameEl = row.querySelector('.pr-name');
         const qtyEl  = row.querySelector('.pr-qty');
         const name   = nameEl.value.trim();
-        const qty    = parseInt(qtyEl.value, 10) || 0;
+        const qty    = Math.max(0, parseInt(qtyEl.value, 10) || 0);
         if (!name) return;
         if (Object.hasOwn(seen, name)) {
             seen[name].total += qty;
-            row.remove();
+            if (mergeRows) row.remove();
         } else {
             seen[name] = { qtyEl, total: qty };
         }
     });
-    Object.values(seen).forEach(({ qtyEl, total }) => { qtyEl.value = total; });
+    if (mergeRows) Object.values(seen).forEach(({ qtyEl, total }) => { qtyEl.value = total; });
 
     prizeInventory = Object.assign(Object.create(null),
         Object.fromEntries(Object.entries(seen).map(([name, meta]) => [name, meta.total]))
@@ -2142,16 +2171,24 @@ function clearHistory() {
 }
 
 function exportHistory() {
-    if (!historyData.length) {
+    // The fake-decree pause shows a temporary winner that is about to be voided — never export it
+    const records = historyData.filter(item => !item._fakeDecree);
+    if (!records.length) {
         showToast('尚無中獎紀錄');
         return;
     }
-    function csvCell(v) { return '"' + String(v).replace(/"/g, '""') + '"'; }
+    // Quote, and neutralise spreadsheet formulas: Excel evaluates =,+,-,@ (and tab/CR)
+    // at the start of a cell even inside quotes, so prefix those with an apostrophe.
+    function csvCell(v) {
+        let s = String(v);
+        if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+        return '"' + s.replace(/"/g, '""') + '"';
+    }
 
     // Group by prize (same order as UI history panel)
     const grouped = new Map();
-    for (let i = historyData.length - 1; i >= 0; i--) {
-        const item      = historyData[i];
+    for (let i = records.length - 1; i >= 0; i--) {
+        const item      = records[i];
         const prizeName = item.prize || '—';
         if (!grouped.has(prizeName)) grouped.set(prizeName, []);
         grouped.get(prizeName).push(item);
@@ -2714,6 +2751,15 @@ function revealWinner(winner, decoy, prize, onRealShown) {
 function finalizeWinner(names, winnerIdx, winner, decoy, onFinished) {
     saveSnapshot();
 
+    // Intercept reveal: the history entry is written only after the ~1.9s decoy show.
+    // Freeze persistence until then so a reload in that window can't save "name removed +
+    // slot used" without the winner record. Flush the real state first.
+    if (decoy) {
+        clearTimeout(saveCacheTimer);
+        saveCache();
+        suppressSave = true;
+    }
+
     const ta = document.getElementById('namesInput');
     const prize = selectedPrize;
 
@@ -2730,6 +2776,7 @@ function finalizeWinner(names, winnerIdx, winner, decoy, onFinished) {
 
     revealWinner(winner, decoy, prize, () => {
         const entry = pushHistory(prize, winner);
+        suppressSave = false;
         clearTimeout(saveCacheTimer);
         saveCache();
         checkAllDone();
@@ -2783,7 +2830,15 @@ function saveSnapshot() {
     undoStack.push(currentSnapshot());
     if (undoStack.length > 20) undoStack.shift();
     redoStack = [];
+    manualEditSinceSnapshot = false;
     updateUndoRedoBtns();
+}
+
+// Snapshots hold the whole name list / prize rows, so undo/redo also reverts anything the
+// host typed in after the last draw (late names, a new prize). Ask before discarding it.
+function confirmDiscardManualEdits(action) {
+    if (!manualEditSinceSnapshot) return true;
+    return confirm(`上次抽獎後你有手動修改名單、獎項或盲盒設定。\n${action}會把這些修改一起還原，確定要繼續嗎？`);
 }
 
 function restoreSnapshot(snap) {
@@ -2830,17 +2885,21 @@ function restoreSnapshot(snap) {
 
 function undoLastDraw() {
     if (!undoStack.length || isDrawing) return;
+    if (!confirmDiscardManualEdits('復原')) return;
     redoStack.push(currentSnapshot());
     if (redoStack.length > 20) redoStack.shift();
     restoreSnapshot(undoStack.pop());
+    manualEditSinceSnapshot = false;
     showToast('已復原');
 }
 
 function redoLastDraw() {
     if (!redoStack.length || isDrawing) return;
+    if (!confirmDiscardManualEdits('重做')) return;
     undoStack.push(currentSnapshot());
     if (undoStack.length > 20) undoStack.shift();
     restoreSnapshot(redoStack.pop());
+    manualEditSinceSnapshot = false;
     showToast('已重做');
 }
 
@@ -2912,6 +2971,9 @@ function canRunCountdown() {
 }
 function startCountdown() {
     stopCountdown();
+    // Keep the winner on screen while counting down: blind-box / quick-batch paths may
+    // have a pending auto-reset that would wipe the stage (and the countdown) mid-count.
+    clearTimeout(resetStageTimer);
     countdownEnd = Date.now() + countdownSecs * 1000;
     document.getElementById('replyCountdown').hidden = false;
     tickCountdown();
@@ -3304,7 +3366,7 @@ function renderBBSection() {
         <div class="bb-item-card bb-b-card" data-idx="${i}">
             <div class="bb-name-row">
                 <input type="text"   class="bb-excl-name" placeholder="獎名" value="${esc(ex.name)}">
-                <input type="number" class="bb-excl-qty"  min="1" max="9999" value="${ex.qty || 1}">
+                <input type="number" class="bb-excl-qty"  min="0" max="9999" value="${Number.isFinite(Number(ex.qty)) ? Math.max(0, Number(ex.qty)) : 1}">
                 <button class="btn-del bb-excl-del" type="button" title="移除">✕</button>
             </div>
             <div class="bb-weight-row">
@@ -3345,6 +3407,11 @@ function renderBBSection() {
         }
     });
 
+    // Delegated handlers live on the persistent #bbSection element — attach them ONCE.
+    // renderBBSection runs on every draw / prize edit; re-adding them each time piled up
+    // dozens of duplicate handlers (one checkbox click ran the handler 30+ times).
+    if (!section.dataset.delegated) {
+    section.dataset.delegated = '1';
     section.addEventListener('change', e => {
         if (!e.target.matches('.bb-prize-check')) return;
         const card    = e.target.closest('.bb-a-card');
@@ -3371,6 +3438,7 @@ function renderBBSection() {
             collectBBExclusives(); saveBBCache();
         }
     });
+    }
 
     section.querySelector('#bbAddExclBtn').addEventListener('click', () => {
         collectBBExclusives();
@@ -3452,7 +3520,9 @@ function collectBBExclusives() {
     blindBox.exclusives = [];
     document.querySelectorAll('.bb-b-card').forEach(card => {
         const name   = card.querySelector('.bb-excl-name')?.value.trim();
-        const qty    = parseInt(card.querySelector('.bb-excl-qty')?.value, 10)  || 1;
+        // 0 is a real value (used up, or switched off) — `|| 1` used to resurrect drawn exclusives
+        const qRaw   = parseInt(card.querySelector('.bb-excl-qty')?.value, 10);
+        const qty    = Number.isFinite(qRaw) ? Math.min(9999, Math.max(0, qRaw)) : 1;
         const wRaw   = parseInt(card.querySelector('.bb-pool-weight')?.value, 10);
         const weight = Math.min(9999, Math.max(1, isNaN(wRaw) ? 1 : wRaw)); // consistent with Section A
         if (name) blindBox.exclusives.push({ name, qty, weight });
@@ -3526,6 +3596,13 @@ function confirmBBConfig() {
     const dupeEx  = exNames.filter((n, i) => exNames.indexOf(n) !== i);
     if (dupeEx.length) {
         showToast(`盲盒專屬獎名稱重複：${dupeEx.slice(0, 2).join('、')}，請修正後再鎖定`);
+        return;
+    }
+    // An exclusive named like a normal prize is indistinguishable at draw time: draws
+    // decrement the normal prize and the exclusive never runs out.
+    const clash = exNames.filter(n => Object.hasOwn(prizeInventory, n));
+    if (clash.length) {
+        showToast(`盲盒專屬獎「${clash[0]}」與一般獎項同名，請改名後再鎖定`);
         return;
     }
 
