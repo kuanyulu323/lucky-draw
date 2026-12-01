@@ -883,6 +883,35 @@
             font-size:14px; font-family:inherit;
         }
         .batch-label { font-size:13px; color:var(--text-sub); }
+
+        /* ─── 回覆倒數 (reply countdown, T key on the winner screen) ─── */
+        .countdown-setting { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--text-sub); }
+        .countdown-setting input[type=number] {
+            width:58px; text-align:center; padding:3px 4px;
+            background:var(--bg-inset); color:var(--text);
+            border:1px solid var(--border); border-radius:6px;
+            font-size:13px; font-family:inherit;
+        }
+        .reply-countdown {
+            position:absolute; top:14px; right:20px; z-index:5;
+            display:flex; flex-direction:column; align-items:flex-end; gap:2px;
+            pointer-events:none;
+        }
+        .reply-countdown[hidden] { display:none; }
+        .rc-label { font-size:11px; letter-spacing:2px; color:var(--text-sub); }
+        .rc-time {
+            display:inline-block;
+            font-family:'Noto Serif TC', serif; font-size:30px; font-weight:900; line-height:1.1;
+            color:var(--gold-light); font-variant-numeric:tabular-nums;
+            text-shadow:0 0 12px var(--gold-glow);
+        }
+        .reply-countdown.urgent .rc-time {
+            color:var(--crimson-lit); text-shadow:0 0 14px var(--crimson-glow);
+            animation:rcPulse 1s ease-in-out infinite;
+        }
+        .reply-countdown.done .rc-time  { color:var(--crimson-lit); text-shadow:0 0 14px var(--crimson-glow); }
+        .reply-countdown.done .rc-label { color:var(--crimson-lit); }
+        @keyframes rcPulse { 50% { transform:scale(1.15); } }
         .undo-btn {
             background: transparent;
             color: var(--text-sub);
@@ -1393,6 +1422,12 @@
                 <input type="checkbox" id="quickModeToggle">
                 <span>快速模式（略過動畫）</span>
             </label>
+            <label class="countdown-setting" title="得獎畫面按 T 開始／取消倒數">
+                <span>回覆倒數</span>
+                <input type="number" id="countdownInput" min="5" max="600" value="60" aria-label="回覆倒數秒數">
+                <span>秒</span>
+                <kbd>T</kbd>
+            </label>
         </div>
 
         <button class="btn-danger">🗑 重設全系統</button>
@@ -1422,10 +1457,14 @@
                 <div id="slotStrip"></div>
                 <div class="slot-state" id="winnerDisplay">
                     <div class="particles" id="particles"></div>
+                    <div class="reply-countdown" id="replyCountdown" hidden>
+                        <span class="rc-label" id="replyCountdownLabel">請於聊天室回覆</span>
+                        <span class="rc-time" id="replyCountdownTime">1:00</span>
+                    </div>
                     <div class="winner-label">🎉 恭喜中獎</div>
                     <div class="winner-name-text" id="winnerNameText"></div>
                     <div id="winnerPrizeReveal"></div>
-                    <div class="continue-hint" id="continueHint">▶ 點擊繼續 / Space<span id="absentHint" style="display:none">　·　N 未到場重抽</span></div>
+                    <div class="continue-hint" id="continueHint">▶ 點擊繼續 / Space　·　T 倒數<span id="absentHint" style="display:none">　·　N 未到場重抽</span></div>
                 </div>
             </div>
             </div>
@@ -1476,6 +1515,8 @@
     <span><kbd>Ctrl+Y</kbd> 重做</span>
     <span class="key-footer-sep">·</span>
     <span><kbd>N</kbd> 未到場重抽</span>
+    <span class="key-footer-sep">·</span>
+    <span><kbd>T</kbd> 回覆倒數</span>
 </footer>
 
 <script>
@@ -1491,7 +1532,8 @@ const KEYS = {
     autoRemove: 'bh_autoremove',
     batch: 'bh_batch',
     quickMode: 'bh_quickmode',
-    absent: 'bh_absent'
+    absent: 'bh_absent',
+    countdown: 'bh_countdown'
 };
 
 // ─── State ───────────────────────────────────────────────────
@@ -1515,6 +1557,9 @@ let suppressSave        = false;   // true during a fake decree: on-screen state
 // 未到場 — excluded from every draw for the rest of the event. Kept apart from the textarea
 // so re-pasting the full name list can't bring them back into the pool.
 let absentees           = [];
+let countdownSecs       = 60;      // 回覆倒數 length (T key on the winner screen)
+let countdownTimer      = null;
+let countdownEnd        = 0;
 
 // ─── Blind Box State ─────────────────────────────────────────
 const BLIND_BOX_PRIZE_ID = '__blindbox__';
@@ -1569,6 +1614,11 @@ function init() {
     document.getElementById('batchInput').addEventListener('blur', e => {
         batchCount = clamp(parseInt(e.target.value, 10) || 1, 1, 50);
         e.target.value = batchCount;
+        saveCacheDebounced();
+    });
+    document.getElementById('countdownInput').addEventListener('change', e => {
+        countdownSecs = clamp(parseInt(e.target.value, 10) || 60, 5, 600);
+        e.target.value = countdownSecs;
         saveCacheDebounced();
     });
     document.getElementById('quickModeToggle').addEventListener('change', e => {
@@ -1637,6 +1687,13 @@ document.addEventListener('keydown', e => {
         return;
     }
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+    if ((e.key === 't' || e.key === 'T') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (!awaitingContinue) return;
+        e.preventDefault();
+        if (countdownTimer || !document.getElementById('replyCountdown').hidden) stopCountdown();
+        else startCountdown();
+        return;
+    }
     if ((e.key === 'n' || e.key === 'N') && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (!awaitingContinue) return;
         e.preventDefault();
@@ -1697,6 +1754,9 @@ function loadCache() {
     batchCount = clamp(Number.isFinite(savedBatch) ? savedBatch : 1, 1, 50);
     const savedAbsent = parseCacheJSON(KEYS.absent, []);
     absentees  = Array.isArray(savedAbsent) ? savedAbsent.filter(n => typeof n === 'string' && n) : [];
+    const savedCountdown = parseInt(localStorage.getItem(KEYS.countdown), 10);
+    countdownSecs = clamp(Number.isFinite(savedCountdown) ? savedCountdown : 60, 5, 600);
+    document.getElementById('countdownInput').value = countdownSecs;
 
     // If the saved selected prize was the BB id but BB is no longer locked, clear it
     if (selectedPrize === BLIND_BOX_PRIZE_ID && !blindBox.locked) selectedPrize = '';
@@ -1735,6 +1795,7 @@ function saveCache() {
     localStorage.setItem(KEYS.quickMode,  quickMode  ? 'true' : 'false');
     localStorage.setItem(KEYS.batch, String(batchCount));
     localStorage.setItem(KEYS.absent, JSON.stringify(absentees));
+    localStorage.setItem(KEYS.countdown, String(countdownSecs));
 }
 
 function saveCacheDebounced() {
@@ -2760,6 +2821,7 @@ function setDrawingState(active) {
 }
 
 function resetStage() {
+    stopCountdown();
     awaitingContinue = false;
     const hint = document.getElementById('continueHint');
     if (hint) hint.classList.remove('visible');
@@ -2789,7 +2851,37 @@ function showContinueHint(callback, absentEntry = null, absentRedraw = null) {
     // Change pageLock cursor to pointer so host knows it's clickable
     document.getElementById('pageLock').classList.add('awaiting-continue');
 }
+// ─── 回覆倒數 ─────────────────────────────────────────────────
+// Visible countdown for the winner to answer in the Discord chat. It never acts on its
+// own: at 0 it just shows 時間到 and the host decides (Space = keep, N = 未到場重抽).
+function startCountdown() {
+    stopCountdown();
+    countdownEnd = Date.now() + countdownSecs * 1000;
+    document.getElementById('replyCountdown').hidden = false;
+    tickCountdown();
+    countdownTimer = setInterval(tickCountdown, 250);   // computed from Date.now, so throttling can't drift it
+}
+function tickCountdown() {
+    const el   = document.getElementById('replyCountdown');
+    const left = Math.max(0, Math.ceil((countdownEnd - Date.now()) / 1000));
+    document.getElementById('replyCountdownTime').textContent =
+        left > 0 ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : '時間到';
+    document.getElementById('replyCountdownLabel').textContent =
+        left > 0 ? '請於聊天室回覆' : (_absentRedraw ? '未回覆可按 N 重抽' : '未回覆');
+    el.classList.toggle('urgent', left > 0 && left <= 10);
+    el.classList.toggle('done', left === 0);
+    if (left === 0) { clearInterval(countdownTimer); countdownTimer = null; }
+}
+function stopCountdown() {
+    clearInterval(countdownTimer);
+    countdownTimer = null;
+    const el = document.getElementById('replyCountdown');
+    el.hidden = true;
+    el.classList.remove('urgent', 'done');
+}
+
 function clearContinueState() {
+    stopCountdown();
     awaitingContinue  = false;
     _continueCallback = null;
     _absentEntry      = null;
