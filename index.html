@@ -962,6 +962,7 @@
             transition: all .2s;
         }
         .btn-export:hover { color: var(--gold); border-color: rgba(201,151,58,.4); }
+        .btn-export.danger:hover { color: var(--crimson-lit); border-color: rgba(212,42,58,.4); }
 
         /* ═══════════════════════════════════════════════
            ─── Blind Box Sidebar Section ───────────────
@@ -1496,6 +1497,7 @@
         <div class="history-header">
             <span>🏆 中獎名單</span>
             <div style="display:flex;align-items:center;gap:8px;">
+                <button class="btn-export danger" id="clearHistoryBtn" title="只清空中獎名單（名單與獎項數量不變，可 Ctrl+Z 復原）">🗑 清空</button>
                 <button class="btn-export" id="exportBtn" title="匯出 CSV">⬇ 匯出</button>
                 <span class="history-count" id="historyCount">0</span>
             </div>
@@ -1594,6 +1596,7 @@ function init() {
     document.getElementById('undoBtn').addEventListener('click', undoLastDraw);
     document.getElementById('redoBtn').addEventListener('click', redoLastDraw);
     document.getElementById('exportBtn').addEventListener('click', exportHistory);
+    document.getElementById('clearHistoryBtn').addEventListener('click', clearHistory);
     document.getElementById('absentBox').addEventListener('click', e => {
         const btn = e.target.closest('.absent-restore');
         if (btn) restoreAbsentee(btn.dataset.name);
@@ -2111,6 +2114,31 @@ function pushHistory(prize, winner) {
     historyData.unshift(entry);
     renderHistory();
     return entry;
+}
+
+// Clear only the winner list. Names, prize quantities and the 未到場 list are untouched,
+// and it goes through the undo stack so Ctrl+Z brings the list back.
+function clearHistory() {
+    if (isDrawing || bbPhase !== 'idle' || awaitingContinue) {
+        showToast('抽獎進行中，請先按 Space 繼續，再清空中獎名單');
+        return;
+    }
+    if (!historyData.length) {
+        showToast('中獎名單已經是空的');
+        return;
+    }
+    const msg = `確定清空中獎名單（共 ${historyData.length} 筆）？\n\n`
+              + `・抽獎名單、獎項剩餘數量、未到場名單都不會變動\n`
+              + `・建議先按「匯出」備份\n`
+              + `・清空後可按 Ctrl+Z 復原`;
+    if (!confirm(msg)) return;
+
+    saveSnapshot();
+    historyData = [];
+    renderHistory();
+    clearTimeout(saveCacheTimer);
+    saveCache();
+    showToast('已清空中獎名單（Ctrl+Z 可復原）');
 }
 
 function exportHistory() {
