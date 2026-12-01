@@ -2246,10 +2246,11 @@ function runQuickBatchDraw(count) {
     checkAllDone();
 
     showMultipleWinners(winners, prize);
-    // Keep the winner grid up until the host advances (Space/Enter/click) — a fixed
-    // 3s auto-reset was too short for the audience to read 10+ names. Stay in the
-    // drawing state meanwhile, same as the normal flow, so a stray draw/undo can't fire.
-    showContinueHint(() => setDrawingState(false));
+    // Keep the winner grid up until the host advances (Space/Enter/click on the stage) —
+    // a fixed 3s auto-reset was too short for 10+ names. The draw itself is finished, so
+    // unlock the page: side panels (新增獎項, 名單…) stay usable while the grid is shown.
+    setDrawingState(false);
+    showContinueHint(null);
 }
 
 function showMultipleWinners(winners, prize) {
@@ -2363,7 +2364,10 @@ function runBatchDraw(remaining, allowSpecial = true) {
                     setTimeout(() => runBatchDraw(remaining - 1), 500);
                 } else {
                     // Normal mode: host manually presses Space/Enter or clicks to advance,
-                    // or N to mark this winner 未到場 and redraw the same slot
+                    // or N to mark this winner 未到場 and redraw the same slot.
+                    // Last winner of the round: the draw is done, so unlock the page while
+                    // the winner stays on screen (mid-batch winners keep the page locked).
+                    if (remaining - 1 === 0) setDrawingState(false);
                     showContinueHint(() => runBatchDraw(remaining - 1),
                                      entry, () => runBatchDraw(remaining));
                 }
@@ -2827,7 +2831,9 @@ function setDrawingState(active) {
     document.getElementById('batchInput').disabled = active;
     if (active) {
         clearTimeout(resetStageTimer);
-        stopCountdown();   // a new draw starts — drop any countdown left on the previous winner
+        // A new draw starts — drop any "continue" wait / countdown left on the previous
+        // winner (the page may be unlocked while a finished winner is still displayed)
+        clearContinueState();
         lockPage();
     } else {
         unlockPage();
@@ -2977,6 +2983,7 @@ function absentAndRedraw() {
     const redraw = _absentRedraw;
     if (!awaitingContinue || !entry || typeof redraw !== 'function') return;
     clearContinueState();
+    setDrawingState(true);   // the last winner of a round leaves the page unlocked — re-lock for stamp + redraw
 
     saveSnapshot();
     const returned = markAbsent(entry);
